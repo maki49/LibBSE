@@ -54,6 +54,13 @@ int main()
         if (!close(full[0], {0.0, 0.75 * std::sqrt(2.0)}))
             throw std::runtime_error("full-BSE velocity-gauge Y contraction is incorrect");
 
+        auto spinor = options;
+        spinor.bse_spin_types = {"spinor"};
+        const auto spinor_full = libbse::velocity_gauge_transition_dipole(
+            0, spinor, velocity, x, &y);
+        if (!close(spinor_full[0], {0.0, 0.75}))
+            throw std::runtime_error("spinor optical transition counted twice");
+
         // An imaginary matrix element checks that the full-BSE term uses the
         // Hermitian conjugate rather than v itself.
         velocity.values[velocity_index(0)] = {0.0, 0.5};

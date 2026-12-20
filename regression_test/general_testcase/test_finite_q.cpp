@@ -24,15 +24,14 @@ Complex orbital(int k, int band, int i)
     return std::polar(band == 0 ? std::sin(a) : std::cos(a), 0.42 * k);
 }
 
-Complex product(int k, int m, int l, int n)
+Complex component(int k, int band, int i, int s, int components)
 {
-    Complex value{};
-    for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 2; ++j)
-            value += coeff[i][j] * (
-                std::conj(orbital(k,m,i)) * orbital(l,n,j) * std::polar(1., tau*x[l])
-              + std::conj(orbital(k,m,j)) * orbital(l,n,i) * std::polar(1., -tau*x[k]));
-    return value;
+    const Complex spatial = orbital(k, band, i);
+    if (components == 1) return spatial;
+    // A different spin direction on each AO and k. In particular, a scalar
+    // orbital times one fixed spinor cannot represent these states.
+    const double angle = 0.23 + 0.31 * k + 0.45 * i;
+    return spatial * (s == 0 ? std::cos(angle) : std::polar(std::sin(angle), 0.37 * k - 0.66 * i));
 }
 
 int shifted(int k, double q)
@@ -58,6 +57,8 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool sca
 {
     libbse::InputParameters options;
     options.output_dir.clear();
+    const int components = ds.mf_band.get_n_spinor();
+    if (components == 2) options.bse_spin_types = {"spinor"};
     options.nocc = options.nvirt = 1;
     options.bse_q = {q, 0, 0};
     options.bse_ri_batch_blocks = 3;
@@ -83,6 +84,17 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool sca
     cs[0][{0,{1,0,0}}] = t;
     lri.initialize(cs, vs, ws);
 
+    // Explicit AO and spin sums. The two ends of V and W have independent traces.
+    auto product = [&](int k, int m, int l, int n) {
+        Complex value{};
+        for (int s = 0; s < components; ++s)
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j)
+                    value += coeff[i][j] * (
+                        std::conj(component(k,m,i,s,components)) * component(l,n,j,s,components) * std::polar(1., tau*x[l])
+                      + std::conj(component(k,m,j,s,components)) * component(l,n,i,s,components) * std::polar(1., -tau*x[k]));
+        return value;
+    };
     auto verify = [&](double q) {
         librpa_int::ArrayDesc desc(ds.blacs_h);
         if (desc.init(nk,nk,1,1,0,0)) throw std::runtime_error("descriptor failed");
@@ -133,7 +145,7 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool sca
     throw std::runtime_error("single-momentum state allowed a scan");
 }
 
-void run()
+void run(int components)
 {
     librpa_int::Dataset ds(MPI_COMM_WORLD);
     ds.atoms.types[0] = 1;
@@ -142,20 +154,49 @@ void run()
     ds.basis_wfc = librpa_int::AtomicBasis(std::vector<std::size_t>{2});
     ds.pbc.set_latvec({8.,0.,0.,0.,8.,0.,0.,0.,8.});
     ds.pbc.set_period(nk,1,1);
-    ds.mf_band = librpa_int::MeanField(1,nk,2,2);
+    ds.mf_band = librpa_int::MeanField(1,nk,2,2,components);
     for (int k = 0; k < nk; ++k)
     {
         ds.kfrac_band_list.emplace_back(x[k],0,0);
-        auto &u = ds.mf_band.get_eigenvectors()[0][0][k];
-        u.create(2,2);
-        for (int m = 0; m < 2; ++m)
-            for (int i = 0; i < 2; ++i)
-                u(m,i) = orbital(k,m,i);
+        for (int s = 0; s < components; ++s)
+        {
+            auto &u = ds.mf_band.get_eigenvectors()[0][s][k];
+            u.create(2,2);
+            for (int m = 0; m < 2; ++m)
+                for (int i = 0; i < 2; ++i)
+                    u(m,i) = component(k,m,i,s,components);
+        }
     }
     for (double q : {0., 0.25, -0.25, 0.5, 1.25}) check(ds, q);
     check(ds, 0.25, true);
     check(ds, 0., false, true);
     check(ds, -0.25, true, true);
+    if (components == 2)
+    {
+        libbse::InputParameters options;
+        options.nocc = options.nvirt = 1;
+        options.bse_spin_types = {"spinor"};
+        libbse::QuasiparticleBands qp;
+        for (Complex p : libbse::apply_wavefunction_gauge(ds, options, qp))
+            if (p != Complex(1.)) throw std::runtime_error("spinor auto gauge changed");
+        options.wavefunction_gauge = "first_k";
+        const auto phases = libbse::apply_wavefunction_gauge(ds, options, qp);
+        for (int k = 0; k < nk; ++k)
+            for (int m = 0; m < 2; ++m)
+            {
+                Complex overlap{};
+                for (int s = 0; s < 2; ++s)
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        const auto value = (*ds.mf_band.find_wfc(0,s,k))(m,i);
+                        if (std::abs(value - phases[2*k+m] * component(k,m,i,s,2)) > 1.e-12)
+                            throw std::runtime_error("relative spinor phase changed");
+                        overlap += std::conj(value) * component(0,m,i,s,2);
+                    }
+                if (std::abs(overlap.imag()) > 1.e-12 || overlap.real() <= 0.)
+                    throw std::runtime_error("spinor overlap was not aligned");
+            }
+    }
     try { check(ds, 1./3); }
     catch (const std::invalid_argument &) { return; }
     throw std::runtime_error("incommensurate Q was accepted");
@@ -167,7 +208,7 @@ int main(int argc, char **argv)
     int provided;
     MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &provided);
     LibRPA_API::initialize();
-    try { run(); }
+    try { run(1); run(2); }
     catch (const std::exception &error)
     {
         std::cerr << error.what() << '\n';

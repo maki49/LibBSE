@@ -11,6 +11,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <vector>
 
@@ -31,13 +32,22 @@ void require_calculation_file(const fs::path &calculation_path)
 void read_scf_meanfield(reader::ReaderContext &ctx, const fs::path &path)
 {
     librpa_int::MeanField meanfield;
-    reader::read_scf_occ_eigenvalues(path.string(), meanfield, false);
+    if (ctx.params.use_spinor_wfc)
+    {
+        // Validate the legacy header before entering LibRPA's assertion-based reader.
+        std::ifstream input(path);
+        int nk, ns, nb, width;
+        if (!(input >> nk >> ns >> nb >> width) || nk <= 0 || ns != 1
+            || nb <= 0 || width < nb || width % 2)
+            throw std::runtime_error("spinor SCF header needs one spin channel and 2*nao coefficients");
+    }
+    reader::read_scf_occ_eigenvalues(path.string(), meanfield, ctx.params.use_spinor_wfc);
 
     ctx.state.n_spins = meanfield.get_n_spins();
     ctx.state.n_kpoints = meanfield.get_n_kpoints();
     ctx.state.n_ibz_kpoints = ctx.state.n_kpoints;
     ctx.state.n_states = meanfield.get_n_states();
-    ctx.state.n_basis_wfc = meanfield.get_n_aos();
+    ctx.state.n_basis_wfc = meanfield.get_n_aos() * meanfield.get_n_spinor();
     ctx.state.n_basis_ao = meanfield.get_n_aos();
     ctx.state.n_spinor = meanfield.get_n_spinor();
     ctx.state.iks_eigvec_this.resize(static_cast<std::size_t>(ctx.state.n_kpoints));
@@ -96,6 +106,8 @@ void read_calculation_groups(reader::ReaderContext &ctx,
                                opts.fn_basis_aux);
 
     auto pds = librpa_int::api::get_dataset_instance(ctx.h.get_c_handler());
+    if (pds->basis_wfc.nb_total != ctx.state.n_basis_ao)
+        throw std::runtime_error("wavefunction width disagrees with the spatial AO basis and bse_spin_types");
     const auto aux_sizes = pds->basis_aux.get_atom_nbs();
     if (aux_sizes.size() != pds->atoms.size())
         throw std::runtime_error(
@@ -131,7 +143,7 @@ void read_calculation_groups(reader::ReaderContext &ctx,
     if (read_options.read_scf_optics || read_options.read_scf_eigenvectors)
     {
         reader_stage = "coarse KS eigenvectors";
-        if (reader::read_eigenvector(ctx, input_dir, pds->mf, false) != 0)
+        if (reader::read_eigenvector(ctx, input_dir, pds->mf, ctx.params.use_spinor_wfc) != 0)
             throw std::runtime_error("failed to read coarse-grid KS eigenvectors");
     }
     if (read_options.read_scf_optics)
@@ -174,6 +186,7 @@ std::shared_ptr<librpa_int::Dataset> read_calculation_files(
     librpa::Handler handler(comm);
     reader::ReaderState state;
     reader::ReaderParameters params;
+    params.use_spinor_wfc = read_options.spinor;
     params.prefix_lri_coeff = opts.prefix_lri_coeff;
     params.prefix_lri_coeff_shrink = opts.prefix_lri_coeff_shrink;
     params.prefix_eigvecs_scf = opts.prefix_eigvecs_scf;

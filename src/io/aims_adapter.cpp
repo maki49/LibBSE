@@ -112,7 +112,8 @@ void resolve_input_format(InputParameters &options)
         // RI coefficients, KS coefficients, and momentum elements from
         // FHI-aims share one native band gauge.  An independent overlap gauge
         // would rotate degeneracies inconsistently with the optical operator.
-        options.wavefunction_gauge = options.input_format == "fhi_aims" ? "native" : "first_k";
+        options.wavefunction_gauge = options.input_format == "fhi_aims" || options.has_spin_type("spinor")
+                                       ? "native" : "first_k";
     }
 }
 

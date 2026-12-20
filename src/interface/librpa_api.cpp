@@ -49,6 +49,7 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     }
 
     libbse::CalculationReadOptions calculation_options;
+    calculation_options.spinor = bse_input.has_spin_type("spinor");
     calculation_options.read_scf_optics = read_scf_optics;
     // The built-in chi0 sums over the SCF-grid KS states.
     calculation_options.read_scf_eigenvectors = !options.read_band_data

@@ -250,6 +250,9 @@ void run_bse(const InputParameters &options,
     MPI_Comm_rank(dataset->comm_h.comm, &rank);
     int nranks = 1;
     MPI_Comm_size(dataset->comm_h.comm, &nranks);
+    if (dataset->mf_band.get_n_spins() != 1
+        || dataset->mf_band.get_n_spinor() != (options.has_spin_type("spinor") ? 2 : 1))
+        throw std::invalid_argument("BSE channel and fine-grid wavefunction spin dimensions disagree");
     fs::create_directories(options.output_dir);
 
     if (options.finite_q() && (options.solve_full() || options.spectrum_only()))

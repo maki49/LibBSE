@@ -212,6 +212,14 @@ void test_invalid_or_unsupported_parameters_are_rejected()
     require(rejected("bse_plasma_energy_ev 15\nbse_tda tda\n"), "dynamic model accepted a W-only input");
     require(rejected("screened_format librpa_chi0\nchi0_coulomb_metric single_cut\nchi0_headwing true\n"), "head/wing accepted a cut-only dielectric metric");
     require(rejected("abs_gauge velocity\n"), "removed abs_gauge key was not rejected as unknown");
+    libbse::Parameter spinor;
+    spinor.parse("input_dir data\nbse_spin_types spinor\n", "/tmp");
+    const auto coefficients = libbse::interaction_coefficients("spinor");
+    require(spinor.inp.requires_hartree() && spinor.inp.requires_screened()
+            && coefficients.hartree == 1.0 && coefficients.screened == -1.0,
+            "spinor channel needs one exchange and one direct kernel");
+    require(rejected("bse_spin_types spinor singlet\n"),
+            "mixed scalar and spinor channels were accepted");
     require(rejected("bse_spin_types unsupported\n"),
             "unsupported spin type was not rejected");
     require(rejected("bse_spin_types singlet singlet\n"),

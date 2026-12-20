@@ -149,6 +149,7 @@ A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}
 <p>with \(V\) the bare Coulomb exchange term and \(W\) the statically screened Coulomb interaction. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\):</p>
 <table>
   <tr><th>channel</th><th>\(\alpha\)</th><th>\(\beta\)</th><th>reads W</th></tr>
+  <tr><td><code>spinor</code></td><td>1</td><td>1</td><td>yes</td></tr>
   <tr><td><code>singlet</code></td><td>2</td><td>1</td><td>yes</td></tr>
   <tr><td><code>triplet</code></td><td>0</td><td>1</td><td>yes</td></tr>
   <tr><td><code>rpa</code></td><td>2</td><td>0</td><td>no</td></tr>
@@ -198,7 +199,7 @@ A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}
 
 <div class="opt" id="screened_dir"><h3><a href="#screened_dir">screened_dir</a></h3>
 <p class="meta"><b>string, directory</b> · default <code>&lt;parent of input_dir&gt;/librpa.d</code></p>
-<p>Directory with the screening data. What is expected inside depends on <a href="#screened_format"><code>screened_format</code></a>. Only the <code>singlet</code> and <code>triplet</code> channels read it; a run with only <code>rpa</code> or <code>ipa</code> ignores it.</p>
+<p>Directory with the screening data. What is expected inside depends on <a href="#screened_format"><code>screened_format</code></a>. The <code>singlet</code>, <code>triplet</code> and <code>spinor</code> channels use screening data.</p>
 <p>The default only fits the LibRPA layout of example 01. For aims GW data the files are in the GW run directory (<code>aims_gw</code>), and for the LibRPA zero-frequency χ₀ export in <code>librpa.d/chi0_static</code>, so those runs must set it.</p>
 </div>
 
@@ -381,8 +382,10 @@ A_{\mathrm{LR}}=\frac{A_V}{\varepsilon_\infty}=\frac{4\pi |s|^2}{\Omega\,\vareps
 </div>
 
 <div class="opt" id="bse_spin_types"><h3><a href="#bse_spin_types">bse_spin_types</a></h3>
-<p class="meta"><b>list of strings</b> · default <code>singlet triplet</code> · values any non-empty set of <code>singlet</code>, <code>triplet</code>, <code>rpa</code>, <code>ipa</code></p>
-<p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> use the bare exchange term \(V\), built from the RI coefficients; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
+<p class="meta"><b>list of strings</b> · default <code>singlet triplet</code> · scalar channels <code>singlet</code>, <code>triplet</code>, <code>rpa</code>, <code>ipa</code> · two-component channel <code>spinor</code></p>
+<p>Each channel has its own matrix and output files. The <a href="#equations">equations table</a> gives the kernel coefficients. For scalar bands <code>singlet</code> is the optical channel. An <code>ipa</code>-only calculation requires <code>bse_tda tda</code>.</p>
+<p>For two-component wavefunctions set <code>bse_spin_types spinor</code> alone. Include both partners of any degenerate pair when counting <code>nocc</code> and <code>nvirt</code>. Supply one set of KS and QP energies with occupations up to one. The LibRPA <code>band_out</code> header specifies one spin channel and a wavefunction width of twice the spatial AO count. Use the LibRPA spinor layout for the SCF coefficients and, if present, the fine-grid coefficients. The AO basis and RI tensors retain their spatial dimensions. Supply velocity matrix elements between the spinor states in the same gauge.</p>
+<p>Each RI density vertex sums matching spinor components before the interaction is applied, as in <a href="https://arxiv.org/pdf/2206.00808#page=14">Barker et al., Eqs. (24) and (25)</a>. The built-in response (<code>screened_format none</code>) uses the same trace. External screening and QP data should be computed consistently with the spinor input. The exchange coefficient and the optical amplitude factor are both one. At finite momentum the executable supports static TDA energies and amplitudes.</p>
 </div>
 
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
@@ -395,7 +398,7 @@ A_{\mathrm{LR}}=\frac{A_V}{\varepsilon_\infty}=\frac{4\pi |s|^2}{\Omega\,\vareps
 
 <div class="opt" id="bse_plasma_energy_ev"><h3><a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a></h3>
 <p class="meta"><b>real, eV</b> · default <code>0</code> · values finite, ≥ 0</p>
-<p>Zero means the usual static \(W\). A positive value \(P\) switches on a one-shot dynamical correction. It needs \(\chi_0\) input, <code>bse_tda tda</code>, <code>bse_solver elpa</code> and at least one of <code>singlet</code>/<code>triplet</code>.</p>
+<p>Zero means the usual static \(W\). A positive value \(P\) switches on a one-shot dynamical correction. It needs \(\chi_0\) input, <code>bse_tda tda</code>, <code>bse_solver elpa</code> and a screened channel (<code>singlet</code>, <code>triplet</code> or <code>spinor</code>).</p>
 <p>LibBSE first solves the static problem and takes its lowest excitation \(\Omega_0\). With the smallest direct QP gap of the active window \(E_g\) the binding energy is \(E_b = E_g - \Omega_0\). Then, in the eigenbasis of the static inverse dielectric matrix, each eigenvalue \(d \in [0,1]\) of \(\varepsilon^{-1}\) is rescaled by</p>
 \[
 f(d) = 1 - \frac{P\,(1-d)}{P + E_b\sqrt{1-d}} ,
@@ -422,7 +425,7 @@ f(d) = 1 - \frac{P\,(1-d)}{P + E_b\sqrt{1-d}} ,
 
 <div class="opt" id="wavefunction_gauge"><h3><a href="#wavefunction_gauge">wavefunction_gauge</a></h3>
 <p class="meta"><b>string</b> · default <code>auto</code> · values <code>auto</code>, <code>native</code>, <code>first_k</code></p>
-<p>Which phase convention the KS eigenvectors are brought to before the optics. <code>native</code> keeps the phases the DFT code wrote, which are the ones the RI coefficients were built with. <code>first_k</code> multiplies every band at every k-point by a scalar so that its overlap with the same band at the first k-point is real positive; this is the convention the older ABACUS path used. <code>auto</code> picks <code>native</code> for aims data and <code>first_k</code> for LibRPA/ABACUS data.</p>
+<p>Which phase convention the KS eigenvectors are brought to before the optics. <code>native</code> keeps the phases the DFT code wrote, which are the ones the RI coefficients were built with. <code>first_k</code> multiplies every band at every k-point by a scalar so that its overlap with the same band at the first k-point is real positive; this is the convention the older ABACUS path used. <code>auto</code> picks <code>native</code> for spinors and aims data and <code>first_k</code> for other scalar data. For a spinor the overlap includes both components and the same phase is applied to both.</p>
 <p>A scalar phase cannot undo a rotation inside a degenerate group of bands, so <code>first_k</code> is not a general fix for gauge differences.</p>
 </div>
 

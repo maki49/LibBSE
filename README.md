@@ -12,6 +12,11 @@ BSE matrix with LibRI, diagonalizes the Tamm–Dancoff (TDA) and the full BSE
 problem with ELPA, and computes velocity-gauge oscillator strengths and
 spectra. It is licensed under the [GNU LGPLv3](LICENSE).
 
+For a two-component SOC calculation, set [`bse_spin_types spinor`](docs/manual.html#bse_spin_types)
+and count individual spinor bands. Each RI density vertex traces over spin before
+the exchange or direct contraction. The C++ kernel interface advertises this
+support through `LIBBSE_HAS_SPINOR_KERNELS`.
+
 ## Documentation
 
 The user documentation is three HTML pages in [`docs/`](docs/). Open them in a

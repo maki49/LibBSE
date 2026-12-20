@@ -8,6 +8,8 @@
 
 LibBSE 在 FHI-aims、ABACUS 和 LibRPA 的输出基础上求解周期体系的 Bethe–Salpeter 方程。它通过 LibRPA 读取基态数据，用 LibRI 构造 BSE 矩阵，用 ELPA 对角化 Tamm–Dancoff（TDA）和完整 BSE 问题，并计算速度规范下的振子强度和光谱。许可证为 [GNU LGPLv3](LICENSE)。
 
+双分量 SOC 计算使用 [`bse_spin_types spinor`](docs/manual.html#bse_spin_types)，按旋量态数设置占据带和空带窗口。每个 RI 密度矩阵元先对自旋求迹，再构造交换项和直接项。C++ 调用方可通过 `LIBBSE_HAS_SPINOR_KERNELS` 检查支持情况。
+
 ## 文档
 
 用户文档是 [`docs/`](docs/) 下的三个 HTML 页面，从代码目录直接用浏览器打开即可（公式通过 CDN 加载 KaTeX）。

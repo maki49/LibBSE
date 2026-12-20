@@ -56,7 +56,7 @@ struct Chi0BandData
 
 // Half-transformed RI coefficients of one (spin, k, aux atom I):
 //   B^mu_{n i}(k) = sum_{J, R, j in J} exp(2*pi*i*k.R) C^mu_{i(0), j(R)} c_{n j}(k)
-// Column-major matrix with rows (state n, aux mu) -> n * n_aux_I + mu and columns AO i of atom I.
+// Column-major matrix with rows (state n, aux mu) and columns (AO i, spinor component).
 using Chi0HalfCoefficients = std::vector<std::vector<std::vector<Complex>>>;
 
 int positive_modulo(int value, int period)
@@ -148,10 +148,9 @@ int find_k_plus_q(const Chi0KGrid &chi0_k_grid, int ik, const std::array<int, 3>
 Chi0BandData collect_band_data(const InputParameters &options, const librpa_int::Dataset &dataset)
 {
     const auto &chi0_meanfield = dataset.mf;
-    if (chi0_meanfield.get_n_spinor() != 1)
-    {
-        throw std::runtime_error("libbse_chi0 does not support spinor wavefunctions");
-    }
+    if (chi0_meanfield.get_n_spinor() != 1
+        && (chi0_meanfield.get_n_spinor() != 2 || chi0_meanfield.get_n_spins() != 1))
+        throw std::runtime_error("invalid spin dimensions for libbse_chi0");
     Chi0BandData chi0_band_data;
     chi0_band_data.spin_count = chi0_meanfield.get_n_spins();
     chi0_band_data.k_count = chi0_meanfield.get_n_kpoints();
@@ -251,6 +250,8 @@ std::vector<Chi0HalfCoefficients> build_half_coefficients(
         chi0_ao_offsets[iat + 1] = chi0_ao_offsets[iat] + chi0_ao_sizes[iat];
     }
     const int chi0_state_count = chi0_band_data.state_count;
+    const int components = dataset.mf.get_n_spinor();
+    const int stacked_states = chi0_state_count * components;
     const int chi0_k_count = chi0_band_data.k_count;
     const int chi0_rank = dataset.comm_h.myid;
     const int chi0_rank_count = dataset.comm_h.nprocs;
@@ -270,27 +271,26 @@ std::vector<Chi0HalfCoefficients> build_half_coefficients(
                 const std::size_t chi0_rows =
                     static_cast<std::size_t>(chi0_state_count) * dataset.basis_aux[iat];
                 chi0_spin_coefficients[static_cast<std::size_t>(ik)][static_cast<std::size_t>(iat)]
-                    .assign(chi0_rows * chi0_ao_sizes[static_cast<std::size_t>(iat)],
+                    .assign(chi0_rows * chi0_ao_sizes[static_cast<std::size_t>(iat)] * components,
                             Complex(0.0, 0.0));
             }
         }
 
         for (int ik = 0; ik < chi0_k_count; ++ik)
         {
+            // The later pair contractions can access either k or k+q on every rank.
+            std::array<const librpa_int::ComplexMatrix *, 2> psi{};
+            for (int s = 0; s < components; ++s)
+            {
+                psi[s] = dataset.mf.find_wfc(spin, s, ik);
+                if (!psi[s] || psi[s]->nr < chi0_state_count
+                    || psi[s]->nc != static_cast<int>(chi0_ao_offsets.back()))
+                    throw std::runtime_error("libbse_chi0: incomplete SCF eigenvectors at k point "
+                                             + std::to_string(ik));
+            }
             if (!chi0_coefficients_distributed && ik % chi0_rank_count != chi0_rank)
             {
                 continue;
-            }
-            const auto *chi0_eigenvectors = dataset.mf.find_wfc(spin, 0, ik);
-            if (chi0_eigenvectors == nullptr)
-            {
-                throw std::runtime_error("libbse_chi0: SCF eigenvectors are missing at k point " +
-                                         std::to_string(ik));
-            }
-            if (chi0_eigenvectors->nr < chi0_state_count ||
-                chi0_eigenvectors->nc != static_cast<int>(chi0_ao_offsets.back()))
-            {
-                throw std::runtime_error("libbse_chi0: unexpected SCF eigenvector dimensions");
             }
             const Chi0Vector &chi0_k = chi0_k_grid.k_fractional[static_cast<std::size_t>(ik)];
 
@@ -348,47 +348,35 @@ std::vector<Chi0HalfCoefficients> build_half_coefficients(
                         ++chi0_block;
                     }
 
-                    // c_{n j}(k) for the AOs j of the column atom, column-major [n][j].
-                    std::vector<Complex> chi0_column_eigenvectors(
-                        static_cast<std::size_t>(chi0_state_count) * chi0_column_ao_size);
+                    // Transform all spinor components in the same spatial RI block.
+                    std::vector<Complex> columns(static_cast<std::size_t>(stacked_states)
+                                                 * chi0_column_ao_size);
                     for (int j = 0; j < chi0_column_ao_size; ++j)
-                    {
-                        for (int state = 0; state < chi0_state_count; ++state)
-                        {
-                            chi0_column_eigenvectors[static_cast<std::size_t>(j) * chi0_state_count +
-                                                     state] = (*chi0_eigenvectors)(
-                                state, static_cast<int>(chi0_ao_offsets[static_cast<std::size_t>(jat)]) + j);
-                        }
-                    }
-                    // partial[n][(mu, i)] = sum_j c_{n j}(k) * A^mu_{i j}(k)
-                    std::vector<Complex> chi0_partial_coefficients(
-                        static_cast<std::size_t>(chi0_state_count) * chi0_aux_ao_size);
+                        for (int s = 0; s < components; ++s)
+                            for (int n = 0; n < chi0_state_count; ++n)
+                                columns[static_cast<std::size_t>(j) * stacked_states
+                                        + s * chi0_state_count + n] = (*psi[s])(n, chi0_ao_offsets[jat] + j);
+
+                    // partial[(s,n)][(mu,i)] = sum_j c_{n j s}(k) * A^mu_{i j}(k)
+                    std::vector<Complex> partial(static_cast<std::size_t>(stacked_states)
+                                                 * chi0_aux_ao_size);
                     librpa_int::LapackConnector::gemm_f(
-                        'N', 'N', chi0_state_count, chi0_aux_ao_size, chi0_column_ao_size,
-                        Complex(1.0, 0.0), chi0_column_eigenvectors.data(), chi0_state_count,
+                        'N', 'N', stacked_states, chi0_aux_ao_size, chi0_column_ao_size,
+                        Complex(1.0, 0.0), columns.data(), stacked_states,
                         chi0_bloch_coefficients.data(), chi0_column_ao_size, Complex(0.0, 0.0),
-                        chi0_partial_coefficients.data(), chi0_state_count);
-                    // B[(n, mu)][i] += partial[n][(mu, i)]
+                        partial.data(), stacked_states);
+                    // B[(n,mu)][(i,s)] keeps the same AO x spin index as the adjoint.
 #pragma omp parallel for schedule(static)
                     for (int i = 0; i < chi0_row_ao_size; ++i)
-                    {
                         for (int mu = 0; mu < chi0_aux_size; ++mu)
                         {
-                            const std::size_t chi0_partial_column =
-                                static_cast<std::size_t>(mu) * chi0_row_ao_size + i;
-                            for (int state = 0; state < chi0_state_count; ++state)
-                            {
-                                chi0_atom_coefficients[static_cast<std::size_t>(i) *
-                                                           chi0_coefficient_rows +
-                                                       static_cast<std::size_t>(state) *
-                                                           chi0_aux_size +
-                                                       mu] +=
-                                    chi0_partial_coefficients[chi0_partial_column *
-                                                                  chi0_state_count +
-                                                              state];
-                            }
+                            const auto col = static_cast<std::size_t>(mu) * chi0_row_ao_size + i;
+                            for (int s = 0; s < components; ++s)
+                                for (int n = 0; n < chi0_state_count; ++n)
+                                    chi0_atom_coefficients[(i * components + s) * chi0_coefficient_rows
+                                        + static_cast<std::size_t>(n) * chi0_aux_size + mu]
+                                        += partial[col * stacked_states + s * chi0_state_count + n];
                         }
-                    }
                 }
             }
         }
@@ -409,21 +397,22 @@ std::vector<Chi0HalfCoefficients> build_half_coefficients(
     return chi0_half_coefficients;
 }
 
-// conj(c_{n i}(k)) for the AOs i of one atom, column-major [i][n].
-std::vector<Complex> atom_eigenvector_adjoint(const librpa_int::ComplexMatrix &chi0_eigenvectors,
-                                              int chi0_ao_offset, int chi0_ao_size,
-                                              int chi0_state_count)
+// Contraction along (AO, spin) traces both components within each density,
+// retaining interference between components in M * M^H.
+std::vector<Complex> atom_eigenvector_adjoint(const librpa_int::MeanField &mf, int spin, int ik,
+                                              int offset, int nao, int states)
 {
-    std::vector<Complex> chi0_adjoint(static_cast<std::size_t>(chi0_ao_size) * chi0_state_count);
-    for (int state = 0; state < chi0_state_count; ++state)
+    const int components = mf.get_n_spinor();
+    std::vector<Complex> adjoint(static_cast<std::size_t>(nao) * components * states);
+    for (int s = 0; s < components; ++s)
     {
-        for (int i = 0; i < chi0_ao_size; ++i)
-        {
-            chi0_adjoint[static_cast<std::size_t>(state) * chi0_ao_size + i] =
-                std::conj(chi0_eigenvectors(state, chi0_ao_offset + i));
-        }
+        const auto &psi = *mf.find_wfc(spin, s, ik);
+        for (int n = 0; n < states; ++n)
+            for (int i = 0; i < nao; ++i)
+                adjoint[(static_cast<std::size_t>(n) * nao + i) * components + s]
+                    = std::conj(psi(n, offset + i));
     }
-    return chi0_adjoint;
+    return adjoint;
 }
 
 // Everything the per-k accumulation needs that does not change with q or k.
@@ -469,8 +458,6 @@ void accumulate_transition_range(const Chi0Workspace &chi0_workspace, int spin, 
         (*chi0_workspace.half_coefficients)[static_cast<std::size_t>(spin)][static_cast<std::size_t>(ik)];
     const auto &chi0_kq_coefficients =
         (*chi0_workspace.half_coefficients)[static_cast<std::size_t>(spin)][static_cast<std::size_t>(ikq)];
-    const auto &chi0_k_eigenvectors = *dataset.mf.find_wfc(spin, 0, ik);
-    const auto &chi0_kq_eigenvectors = *dataset.mf.find_wfc(spin, 0, ikq);
 
     // Bound the pair-density buffers (two aux x pairs matrices) to about 1 GiB.
     const std::size_t chi0_pair_bytes =
@@ -523,15 +510,15 @@ void accumulate_transition_range(const Chi0Workspace &chi0_workspace, int spin, 
         for (int iat = 0; iat < chi0_atom_count; ++iat)
         {
             const int chi0_aux_size = static_cast<int>(dataset.basis_aux[iat]);
-            const int chi0_ao_size =
-                static_cast<int>(chi0_workspace.ao_sizes[static_cast<std::size_t>(iat)]);
+            const int nao = static_cast<int>(chi0_workspace.ao_sizes[iat]);
+            const int chi0_ao_size = nao * dataset.mf.get_n_spinor();
             const int chi0_ao_offset =
                 static_cast<int>(chi0_workspace.ao_offsets[static_cast<std::size_t>(iat)]);
             const int chi0_coefficient_rows = chi0_state_count * chi0_aux_size;
             const auto chi0_k_adjoint = atom_eigenvector_adjoint(
-                chi0_k_eigenvectors, chi0_ao_offset, chi0_ao_size, chi0_state_count);
+                dataset.mf, spin, ik, chi0_ao_offset, nao, chi0_state_count);
             const auto chi0_kq_adjoint = atom_eigenvector_adjoint(
-                chi0_kq_eigenvectors, chi0_ao_offset, chi0_ao_size, chi0_state_count);
+                dataset.mf, spin, ikq, chi0_ao_offset, nao, chi0_state_count);
 
             // first[(m, mu)][n] = sum_i B^mu_{m i}(k+q) conj(c_{n i}(k))
             std::vector<Complex> chi0_first_centre(

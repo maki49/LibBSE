@@ -222,12 +222,12 @@ bool InputParameters::has_spin_type(const std::string &spin_type) const noexcept
 
 bool InputParameters::requires_hartree() const noexcept
 {
-    return has_spin_type("singlet") || has_spin_type("rpa");
+    return has_spin_type("singlet") || has_spin_type("rpa") || has_spin_type("spinor");
 }
 
 bool InputParameters::requires_screened() const noexcept
 {
-    return has_spin_type("singlet") || has_spin_type("triplet");
+    return has_spin_type("singlet") || has_spin_type("triplet") || has_spin_type("spinor");
 }
 
 bool InputParameters::ipa_only() const noexcept
@@ -255,6 +255,7 @@ bool InputParameters::screens_with_chi0() const noexcept
 InteractionCoefficients interaction_coefficients(const std::string &spin_type)
 {
     if (spin_type == "singlet") return {2.0, -1.0};
+    if (spin_type == "spinor") return {1.0, -1.0};
     if (spin_type == "triplet") return {0.0, -1.0};
     if (spin_type == "rpa") return {2.0, 0.0};
     if (spin_type == "ipa") return {0.0, 0.0};
@@ -433,7 +434,7 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
             throw std::invalid_argument("bse_2d_full_v_for_w requires screened_format librpa_wc");
         if (!inp.requires_screened())
             throw std::invalid_argument(
-                "bse_2d_full_v_for_w requires a singlet or triplet screened channel");
+                "bse_2d_full_v_for_w requires a screened BSE channel");
     }
     // The built-in chi0 options would be silently ignored by the file readers.
     const std::array<int, 3> unset_grid{0, 0, 0};
@@ -510,8 +511,10 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         if (!unique_spin_types.insert(spin_type).second)
             throw std::invalid_argument("duplicate BSE spin type: " + spin_type);
     }
+    if (inp.has_spin_type("spinor") && inp.bse_spin_types.size() != 1)
+        throw std::invalid_argument("bse_spin_types spinor requires a separate two-component dataset");
     if (inp.bse_plasma_energy_ev > 0 && !inp.requires_screened())
-        throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
+        throw std::invalid_argument("effective dynamical BSE requires a screened BSE channel");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
     if (!std::isfinite(inp.bse_3d_eps_inf) || inp.bse_3d_eps_inf < 0.0)

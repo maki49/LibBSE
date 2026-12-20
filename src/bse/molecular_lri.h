@@ -17,6 +17,7 @@
 #include <vector>
 
 #define LIBBSE_HAS_MOMENTUM_REUSE 1
+#define LIBBSE_HAS_SPINOR_KERNELS 1
 
 namespace libbse
 {
@@ -99,6 +100,7 @@ private:
                               double coefficient, bool is_a);
     void build_exact_q_map();
     void build_wavefunctions();
+    void fold_spin_into_ao();
 
     std::function<void(int, int, const KPoint &, RI::Tensor<Complex> &)> correct_w_;
     void prepare_legacy_screening();
