@@ -35,7 +35,8 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     const bool velocity_on_fine_grid = bse_input.velocity_kgrid == "fine";
     const bool headwing_needs_scf_velocity = options.read_ri
         && bse_input.requires_chi0_headwing();
-    const bool read_scf_optics = !velocity_on_fine_grid || headwing_needs_scf_velocity;
+    const bool read_scf_optics = (!bse_input.finite_q() && !velocity_on_fine_grid)
+                                 || headwing_needs_scf_velocity;
 
     std::string reader_input = options.input_dir;
     if (options.input_format == "fhi_aims")
@@ -50,8 +51,8 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     libbse::CalculationReadOptions calculation_options;
     calculation_options.read_scf_optics = read_scf_optics;
     // The built-in chi0 sums over the SCF-grid KS states.
-    calculation_options.read_scf_eigenvectors = options.read_ri && bse_input.builds_chi0()
-        && bse_input.requires_screened();
+    calculation_options.read_scf_eigenvectors = !options.read_band_data
+        || (options.read_ri && bse_input.builds_chi0() && bse_input.requires_screened());
     librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;
     reader_options.cs_threshold = libbse::PARAM.constants.cs_threshold;
@@ -66,7 +67,7 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
             || libbse::PARAM.inp.bse_2d_full_v_for_w);
     reader_options.read_band_data = options.read_band_data;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
-    if (velocity_on_fine_grid)
+    if (velocity_on_fine_grid && !bse_input.finite_q())
     {
         // Check the header now: the elements are read only after the diagonalization.
         (void)libbse::read_fine_velocity_window(

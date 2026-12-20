@@ -31,10 +31,10 @@ Runnable Si examples for all workflows are in [`examples/`](examples/README.md).
 # build (see docs/build.html for the full flag list)
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpifort \
   -DEXTERNAL_ELPA_DIR=$ELPA_PREFIX \
-  -DCEREAL_INCLUDE_DIR=../LibRPA/thirdparty/cereal-1.3.0/include \
+  -DCEREAL_INCLUDE_DIR=thirdparty/cereal-1.3.0/include \
   -DLIBRPA_INCLUDE_DIR=../LibRPA/include \
   -DLIBRI_INCLUDE_DIR=thirdparty/LibRI/include \
-  -DLIBCOMM_INCLUDE_DIR=../LibRPA/thirdparty/LibComm/include
+  -DLIBCOMM_INCLUDE_DIR=thirdparty/LibComm/include
 cmake --build build -j 8
 ctest --test-dir build --output-on-failure
 
@@ -43,10 +43,30 @@ cd examples/01_abacus_librpa_libbse
 OMP_NUM_THREADS=4 mpirun -np 4 /path/to/LibBSE/build/LibBSE
 ```
 
-LibBSE needs the [HGAQ/LibRPA_LibBSE](https://github.com/HGAQ/LibRPA_LibBSE/tree/aesm-outputchi-20261001)
-fork of LibRPA as a sibling source checkout; the upstream LibRPA is not
-interchangeable. A compatible commit pair is not pinned yet; confirm the
-revision with the maintainers.
+The standalone file reader uses interfaces from
+[HGAQ/LibRPA_LibBSE](https://github.com/HGAQ/LibRPA_LibBSE/commit/7551e28df26175167eb2415e5dbbaf5bec7d1ce6).
+The linked revision and the bundled LibRI were tested together. Supply the
+source checkout via `LIBRPA_INCLUDE_DIR`.
+
+## Finite exciton momentum
+
+Add the following to `libbse.in` on a complete uniform BSE mesh with a
+multiple of three points along the first reciprocal direction.
+
+```text
+bse_q 1/3 0 0
+bse_tda tda
+output_dir bse_q_third
+```
+
+`bse_q` is fractional, defaults to zero and must permute the BSE mesh.
+Use separate output directories for distinct momenta. At finite momentum
+the driver supports static TDA (default), writes the hole/electron map to
+`exciton_momentum.dat` and skips vertical spectra. Use the batched RI path.
+The `MolecularLri` API exposes all four A/B kernels, including coupling to
+the opposite momentum. An empty `InputParameters::output_dir` disables
+its rank-local log for in-memory callers. See the [algorithm note](devdoc/bse/finiteQ.md)
+for the full solver and density response design.
 
 ## Exciton analysis with ExciView
 
