@@ -16,6 +16,8 @@
 #include <map>
 #include <vector>
 
+#define LIBBSE_HAS_MOMENTUM_REUSE 1
+
 namespace libbse
 {
 
@@ -33,9 +35,17 @@ std::vector<Complex> apply_wavefunction_gauge(
 class MolecularLri
 {
 public:
+    // A scan needs every electron k on ranks owning a hole pair. Single-Q
+    // callers keep the original, smaller local set of shifted wavefunctions.
+    enum class MomentumScope { single, all };
     MolecularLri(librpa_int::Dataset &dataset,
                  const InputParameters &options,
-                 const QuasiparticleBands &qp);
+                 const QuasiparticleBands &qp,
+                 MomentumScope scope = MomentumScope::single);
+
+    // In all-momenta mode, switch the electron permutations without
+    // rebuilding the AO-to-MO or interaction data.
+    void set_momentum(const KPoint &q);
 
     const std::vector<int> &local_i_atoms() const { return lr_.list_I; }
     const std::vector<int> &local_j_atoms() const { return lr_.list_J; }
@@ -107,6 +117,7 @@ private:
     LongRange3DState lr_3d_;
     std::array<int, 3> fine_qmesh_{0, 0, 0};
     std::array<int, 3> screened_period_{};
+    MomentumScope scope_;
     ExcitonMomentum momentum_;
     int nk_ = 0;
     int pair_dimension_ = 0;

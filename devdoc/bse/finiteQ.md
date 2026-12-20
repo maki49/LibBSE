@@ -17,6 +17,26 @@ output_dir bse_q_100_over_3
 
 目前批量 `MolecularLri` 接口提供有限 $Q$ 的四个核。独立程序用已有 ELPA 求静态 TDA 激发能和振幅，也支持独立粒子能量。有限 $Q$ 下省略 `bse_tda` 会选中 `tda`。独立程序拒绝 `full`、`both`、有效动力学屏蔽和垂直光谱重启。下面的完整 BSE 求解与密度谱部分给出扩展设计。$Q=0$ 的原有求解和速度规范光谱保留。
 
+## 在内存中扫描多个动量
+
+同一组 KS 轨道、带窗口、RI 系数、$V(R)$ 和 $W(R)$ 可以共用一个 `MolecularLri`。在所有进程上按相同顺序调用以下接口。
+
+~~~cpp
+using LRI = libbse::MolecularLri;
+LRI lri(dataset, options, bands, LRI::MomentumScope::all);
+lri.initialize(cs, vs, ws);
+for (const auto &q : momenta) {
+    lri.set_momentum(q);
+    std::vector<libbse::Complex> direct(desc.lld() * desc.n_loc());
+    lri.add_screened_a(direct, desc, 0.5);  // Ha
+    // 根据自旋和 TDA 选项继续累加其他核
+}
+~~~
+
+`MomentumScope::all` 使用批量收缩。每个拥有空穴对的进程为本地原子准备整个细网格的波函数和 AO 到 MO 的变换结果，因为固定 $k$ 时遍历所有 $Q$ 会覆盖整个 $k+Q$ 网格。原子、空穴对和 BLACS 矩阵的分配不变。只算一个动量时可使用默认的 `MomentumScope::single` 节省内存。
+
+`initialize` 消耗传入的三个张量映射。后续的 `set_momentum` 只更新核收缩使用的两个电子置换和 $Q$，非法动量保留前一次有效设置。调用者按当前动量重算准粒子对角项并清零输出矩阵。`options`、`bands`、`dataset` 必须在对象存活期间保持有效。粗网格的周期和长程修正仍在初始化前设置。$W(q)$ 继续按转移动量逐块产生，扫描不会保留各个动量的稠密核。
+
 ## 空穴标记与四个核
 
 以 $p=(k,v,c)$ 为行标，$p'=(l,v',c')$ 为列标，$c$ 变化最快。记 $a=k+Q$、$b=l+Q$、$d=l-Q$，所有波矢均按倒格矢折回。共振基为 $a^\dagger_{c,a}a_{v,k}|0\rangle$，负频基对应 $-Q$ 的退激发。准粒子对角元及该动量下的连续谱边缘是
