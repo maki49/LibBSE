@@ -35,6 +35,30 @@ Complex phase(const librpa_int::Vector3_Order<double> &k,
     return std::exp(Complex(0.0, argument));
 }
 
+// For interpolation, the AO velocity acts on the complete AO x spin space,
+// including off-diagonal spin blocks of the nonlocal velocity operator.
+const librpa_int::ComplexMatrix &velocity_basis(const librpa_int::MeanField &mf,
+                                               int ik, librpa_int::ComplexMatrix &packed)
+{
+    const int nao = mf.get_n_aos();
+    const int nb = mf.get_n_states();
+    const int components = mf.get_n_spinor();
+    if (components != 1 && components != 2)
+        throw std::invalid_argument("velocity interpolation requires scalar or two-component states");
+    if (components == 2) packed.create(nb, nao * components);
+    for (int s = 0; s < components; ++s)
+    {
+        const auto *psi = mf.find_wfc(0, s, ik);
+        if (!psi || psi->nr != nb || psi->nc != nao)
+            throw std::runtime_error("KS wavefunction is missing or incomplete for velocity interpolation");
+        if (components == 1) return *psi;
+        for (int ib = 0; ib < nb; ++ib)
+            for (int i = 0; i < nao; ++i)
+                packed(ib, i * components + s) = (*psi)(ib, i);
+    }
+    return packed;
+}
+
 struct PairPartition
 {
     int first = 0;
@@ -440,7 +464,8 @@ FineVelocityMo prepare_fine_velocity_mo(
     int mpi_size = 1;
     MPI_Comm_rank(dataset->comm_h.comm, &rank);
     MPI_Comm_size(dataset->comm_h.comm, &mpi_size);
-    const int nao = dataset->mf.get_n_aos();
+    const int components = dataset->mf.get_n_spinor();
+    const int nao = dataset->mf.get_n_aos() * components;
     const int coarse_nk = dataset->mf.get_n_kpoints();
     const int fine_nk = dataset->mf_band.get_n_kpoints();
     const int pair_dimension = options.nocc * options.nvirt;
@@ -560,7 +585,8 @@ FineVelocityMo prepare_fine_velocity_mo(
         return fine_velocity;
     }
 
-    if (dataset->mf.get_n_states() != nao)
+    if (dataset->mf.get_n_states() != nao || dataset->mf_band.get_n_spinor() != components
+        || dataset->mf_band.get_n_aos() != dataset->mf.get_n_aos())
         throw std::runtime_error("velocity interpolation requires a complete square coarse KS basis");
     if (static_cast<int>(dataset->pbc.Rlist.size()) != coarse_nk)
         throw std::runtime_error("coarse k/R grids are incompatible for velocity interpolation");
@@ -570,10 +596,8 @@ FineVelocityMo prepare_fine_velocity_mo(
     auto velocity_ao_k_memory = libbse::watch_memory("spectrum.velocity_ao_k", velocity_ao_k);
     for (int ik = 0; ik < coarse_nk; ++ik)
     {
-        const auto *wavefunctions = dataset->mf.find_wfc(0, 0, ik);
-        if (wavefunctions == nullptr || wavefunctions->nr != nao || wavefunctions->nc != nao)
-            throw std::runtime_error("coarse-grid KS wavefunction is missing or incomplete");
-        const auto inverse_wfc = LibRPA_API::inverse(*wavefunctions);
+        librpa_int::ComplexMatrix packed;
+        const auto inverse_wfc = LibRPA_API::inverse(velocity_basis(dataset->mf, ik, packed));
         const auto inverse_bra = LibRPA_API::conjugate(inverse_wfc);
         const auto inverse_ket = LibRPA_API::transpose(inverse_wfc);
         for (int direction = 0; direction < 3; ++direction)
@@ -698,10 +722,8 @@ FineVelocityMo prepare_fine_velocity_mo(
     for (int ik = 0; ik < fine_nk; ++ik)
     {
         if (sources[ik] != rank) continue;
-        const auto *wavefunctions = dataset->mf_band.find_wfc(0, 0, ik);
-        if (wavefunctions->nr != dataset->mf_band.get_n_states()
-            || wavefunctions->nc != nao)
-            throw std::runtime_error("fine-grid KS wavefunction is incomplete");
+        librpa_int::ComplexMatrix packed;
+        const auto &wavefunctions = velocity_basis(dataset->mf_band, ik, packed);
 
         std::vector<int> pair_slots(static_cast<std::size_t>(pair_dimension));
         auto pair_slots_memory = libbse::watch_memory("spectrum.pair_slots", pair_slots);
@@ -720,16 +742,16 @@ FineVelocityMo prepare_fine_velocity_mo(
                 for (int row = 0; row < nao; ++row)
                     for (int column = 0; column < nao; ++column)
                     {
-                        const int iat = dataset->basis_wfc.get_i_atom(row);
-                        const int jat = dataset->basis_wfc.get_i_atom(column);
+                        const int iat = dataset->basis_wfc.get_i_atom(row / components);
+                        const int jat = dataset->basis_wfc.get_i_atom(column / components);
                         const auto &cell = nearest_cells[ir][iat][jat];
                         const librpa_int::Vector3_Order<int> r(cell[0], cell[1], cell[2]);
                         velocity_ao(row, column)
                             += phase(dataset->kfrac_band_list[ik], r, 1.0)
                                * velocity_ao_r[ir][direction](row, column);
                     }
-            const auto velocity_mo = LibRPA_API::conjugate(*wavefunctions) * velocity_ao
-                                     * LibRPA_API::transpose(*wavefunctions);
+            const auto velocity_mo = LibRPA_API::conjugate(wavefunctions) * velocity_ao
+                                     * LibRPA_API::transpose(wavefunctions);
             for (int i = 0; i < options.nocc; ++i)
                 for (int a = 0; a < options.nvirt; ++a)
                 {

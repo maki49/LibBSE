@@ -48,6 +48,7 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     }
 
     libbse::CalculationReadOptions calculation_options;
+    calculation_options.spinor = bse_input.spinor_channel();
     calculation_options.read_scf_optics = read_scf_optics;
     librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;

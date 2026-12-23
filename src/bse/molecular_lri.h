@@ -12,6 +12,8 @@
 #include <map>
 #include <vector>
 
+#define LIBBSE_HAS_SPINOR_KERNELS 1
+
 namespace libbse
 {
 
@@ -73,6 +75,7 @@ private:
                               double coefficient, bool is_a);
     void build_exact_q_map();
     void build_wavefunctions();
+    void fold_spin_into_ao();
 
     // LibRI calls this object with the atom pair, q, and the W(q) tensor.
     struct WBoundaryCorrection

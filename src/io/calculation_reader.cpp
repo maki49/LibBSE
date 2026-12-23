@@ -28,18 +28,27 @@ void require_calculation_file(const fs::path &calculation_path)
         throw std::runtime_error("required input file is missing: " + calculation_path.string());
 }
 
-void read_scf_meanfield(reader::ReaderContext &ctx, const fs::path &path)
+void set_scf_meanfield(reader::ReaderContext &ctx, const librpa_int::MeanField &meanfield,
+                       std::size_t ao_count, bool spinor)
 {
-    librpa_int::MeanField meanfield;
-    reader::read_scf_occ_eigenvalues(path.string(), meanfield, false);
+    // The file header counts coefficients per state. Q4C already includes
+    // spin in the RI basis. Spatial RI has two coefficients per AO instead.
+    const int width = meanfield.get_n_aos();
+    if (spinor && meanfield.get_n_spins() != 1)
+        throw std::runtime_error("spinor input requires one spin channel");
+    const bool two_components = spinor && static_cast<std::size_t>(width) == 2 * ao_count;
+    if (width <= 0 || (!two_components && static_cast<std::size_t>(width) != ao_count))
+        throw std::runtime_error("wavefunction width " + std::to_string(width)
+            + " does not match the RI basis (" + std::to_string(ao_count)
+            + " AOs) and bse_spin_types");
+    ctx.params.use_spinor_wfc = two_components;
 
     ctx.state.n_spins = meanfield.get_n_spins();
-    ctx.state.n_kpoints = meanfield.get_n_kpoints();
     ctx.state.n_ibz_kpoints = ctx.state.n_kpoints;
     ctx.state.n_states = meanfield.get_n_states();
-    ctx.state.n_basis_wfc = meanfield.get_n_aos();
-    ctx.state.n_basis_ao = meanfield.get_n_aos();
-    ctx.state.n_spinor = meanfield.get_n_spinor();
+    ctx.state.n_basis_wfc = width;
+    ctx.state.n_basis_ao = static_cast<int>(ao_count);
+    ctx.state.n_spinor = two_components ? 2 : 1;
     ctx.state.iks_eigvec_this.resize(static_cast<std::size_t>(ctx.state.n_kpoints));
     for (int ik = 0; ik != ctx.state.n_kpoints; ++ik)
     {
@@ -86,16 +95,23 @@ void read_calculation_groups(reader::ReaderContext &ctx,
     reader_stage = "structure and basis";
     require_calculation_file(input_path / opts.fn_eigocc_scf);
     require_calculation_file(input_path / opts.fn_stru);
-    read_scf_meanfield(ctx, input_path / opts.fn_eigocc_scf);
-    reader::reader_structure(ctx, (input_path / opts.fn_stru).string());
+    // Read energies and the unsplit coefficient count first. The RI basis
+    // determines how LibRPA should read both the SCF and band eigenvectors.
+    auto pds = librpa_int::api::get_dataset_instance(ctx.h.get_c_handler());
+    {
+        librpa_int::MeanField meanfield;
+        reader::read_scf_occ_eigenvalues((input_path / opts.fn_eigocc_scf).string(), meanfield, false);
+        ctx.state.n_kpoints = meanfield.get_n_kpoints();
+        reader::reader_structure(ctx, (input_path / opts.fn_stru).string());
+        reader::read_basis_wfc_aux(ctx, input_dir, opts.fn_basis, opts.fn_basis_wfc,
+                                   opts.fn_basis_aux);
+        set_scf_meanfield(ctx, meanfield, pds->basis_wfc.nb_total, read_options.spinor);
+    }
     if (fs::is_regular_file(input_path / opts.fn_bz_sampling))
         reader::read_bz_sampling(ctx, (input_path / opts.fn_bz_sampling).string());
     else
         reader::read_bz_sampling_from_stru(ctx, (input_path / opts.fn_stru).string());
-    reader::read_basis_wfc_aux(ctx, input_dir, opts.fn_basis, opts.fn_basis_wfc,
-                               opts.fn_basis_aux);
 
-    auto pds = librpa_int::api::get_dataset_instance(ctx.h.get_c_handler());
     const auto aux_sizes = pds->basis_aux.get_atom_nbs();
     if (aux_sizes.size() != pds->atoms.size())
         throw std::runtime_error(
@@ -131,7 +147,7 @@ void read_calculation_groups(reader::ReaderContext &ctx,
     if (read_options.read_scf_optics)
     {
         reader_stage = "coarse KS eigenvectors";
-        if (reader::read_eigenvector(ctx, input_dir, pds->mf, false) != 0)
+        if (reader::read_eigenvector(ctx, input_dir, pds->mf, ctx.params.use_spinor_wfc) != 0)
             throw std::runtime_error("failed to read coarse-grid KS eigenvectors");
         reader_stage = opts.fn_velocity;
         require_calculation_file(input_path / opts.fn_velocity);

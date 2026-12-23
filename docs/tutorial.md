@@ -63,16 +63,16 @@ $$
 | Python、NumPy、h5py | 数据转换与数值检查；h5py 读取动量 HDF5 | 按 2.2 节导入检查或安装到虚拟环境 |
 | ABACUS / FHI-aims | 产生 KS、RI、Coulomb、QP 等物理输入 | 第 4 节指定已有兼容版本；仅运行对应路线时需要 |
 
-**本仓库尚未固定兼容的 LibRPA/LibRI 发布版本或提交号；请向维护者获取匹配的源码。** 当前 LibBSE 接口依赖特定开发版本的 LibRPA，相关功能仍在开发中，尚无稳定的依赖兼容性保证。
+LibBSE 使用 LibRPA 的开发接口，其他版本的兼容性需要单独验证。
 
 需准备相互兼容的 LibRPA、LibRI、LibComm、cereal 和 GreenX 源码。这些组件不应仅凭同名用任意版本替换，尤其当前 LibBSE 需要 LibRPA 的 `include/librpa_file_reader.hpp`、`librpa::FileReaderOptions` 和 `librpa::read_dataset_from_files`，包括 `distribute_lri` 和 `read_full_coulomb` 选项，以及 LibRI 的 `RI/physics/LR.h`。LibBSE 和 LibRPA 共用本仓库的 `thirdparty/LibRI`。
 
-[HGAQ/LibRPA_LibBSE](https://github.com/HGAQ/LibRPA_LibBSE/tree/aesm-outputchi-20261001) 的 `aesm-outputchi-20261001` 分支、提交 `7551e28df26175167eb2415e5dbbaf5bec7d1ce6` 仅记录一次已测试的开发快照，不代表固定的稳定依赖，也不保证该分支后续更新仍然兼容。先向维护者确认适用于当前 LibBSE 的版本，再在工作目录中获取源码：
+旋量读取需要 [HGAQ/LibRPA_LibBSE 的 q4c-spinor-ao 分支](https://github.com/HGAQ/LibRPA_LibBSE/tree/q4c-spinor-ao)。
+在包含 LibBSE 的目录中执行以下命令可复现 CI 测试实数和复数 RI 输入时使用的开发版本。
 
-```bash
-git clone --branch aesm-outputchi-20261001 https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
-# 将 MAINTAINER_CONFIRMED_COMMIT 替换为维护者确认的提交号。
-git -C LibRPA checkout MAINTAINER_CONFIRMED_COMMIT
+```sh
+git clone --branch q4c-spinor-ao https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
+git -C LibRPA checkout --detach 8713578894a7221bef55546217f581c79b2a511e
 ```
 
 迁移机器时先携带这一组兼容源码及模板，再替换编译器、MPI、数学库和路径。
@@ -529,7 +529,9 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 
 #### `bse_spin_types`：计算通道
 
-**类型：** 字符串列表。**默认值：** `singlet triplet`。**取值：** `singlet`、`triplet`、`rpa`、`ipa` 的非空、无重复组合；旋量态输入（FHI-aims Q4C 旋量 AO 导出）使用 `spinor`（可与 `ipa` 同列，不能与 singlet/triplet/rpa 混用）。`spinor` 通道 `A = gap + V - W`，交换项与跃迁偶极不含自旋因子 2，`nocc`/`nvirt` 按旋量态计数。
+`bse_spin_types` 是字符串列表，默认值为 `singlet triplet`。旋量态输入（FHI-aims Q4C 旋量 AO 或 ABACUS 空间 AO 加双分量波函数）使用 `spinor`，只可与 `ipa` 同列。该通道使用 `A = gap + V - W` 和 `B = V - W`，交换项和跃迁偶极均无额外的自旋简并因子。`nocc` 和 `nvirt` 按旋量态计数。
+
+`spinor` 通道比较每个态的系数个数与 RI 基组的 AO 数。两者相等时，AO 指标已经包含自旋。前者为后者的两倍时，程序读入两个分量，在每个 RI 密度顶点对同自旋分量求和。能带数不参与布局判断。若要从粗网格插值速度矩阵，需要完整的粗网格 KS 基组。
 
 可从 `singlet`、`triplet`、`rpa`、`ipa` 选择一个或多个，以空白或逗号分隔，不能为空或重复。各通道矩阵见第 1.1 节。singlet/triplet 需要 W；singlet/rpa 需要裸相互作用项；只有 IPA 时不构造相互作用矩阵，且要求 `bse_tda tda`。8 个模板采用 `singlet`，用于 Si 的单重光学激发及回归比较。增加计算通道后，应分别检查各通道的输出文件与态数。
 
@@ -590,7 +592,7 @@ velocity_file  ../aims_fine_scf/velocity_matrix
 
 **类型：** 字符串。**默认值：** `auto`。**取值：** `auto`、`native`、`first_k`。
 
-`auto` 对 FHI-aims 解析为 `native`，对其他标准 LibRPA 数据解析为 `first_k`。`native` 保持生产程序原有且与 RI 一致的规范；`first_k` 按每条带与第一个 k 点同带的重叠进行标量相位对齐，是旧 ABACUS 路径沿用的约定。它与 `abs_gauge` 不同：前者控制波函数相位，后者控制光学算符形式。
+`auto` 对 FHI-aims 或 `spinor` 通道选择 `native`，其他情况选择 `first_k`。`native` 保持生产程序原有且与 RI 一致的规范。`first_k` 按每条带与第一个 k 点同带的重叠进行相位对齐，两个旋量分量共用一个相位。`wavefunction_gauge` 控制波函数相位，`abs_gauge` 控制光学算符形式。
 
 模板对 ABACUS 显式用 `first_k`，FHI-aims 显式用 `native`，以匹配各自数据链。简并子空间中的波函数可发生酉旋转，逐带标量相位对齐无法消除这种自由度，因此 `first_k` 不适用于一般的简并子空间规范变换。
 

@@ -15,6 +15,7 @@
 #include <mpi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <cstddef>
@@ -86,12 +87,13 @@ std::vector<Complex> apply_wavefunction_gauge(
     const int nk = dataset.mf_band.get_n_kpoints();
     const int selected_bands = options.nocc + options.nvirt;
     const int basis_size = dataset.mf_band.get_n_aos();
+    const int components = dataset.mf_band.get_n_spinor();
     std::vector<Complex> phases(
         static_cast<std::size_t>(nk) * selected_bands, Complex(1.0, 0.0));
     auto phases_memory = libbse::watch_memory("molecular_lri.phases", phases);
     // If the wavefunction gauge is not requested, return the default phases.
     const bool align_to_first_k = options.wavefunction_gauge == "first_k"
-        || (options.wavefunction_gauge == "auto"
+        || (options.wavefunction_gauge == "auto" && !options.spinor_channel()
             && options.input_format != "fhi_aims");
     if (!align_to_first_k) return phases;
 
@@ -105,77 +107,89 @@ std::vector<Complex> apply_wavefunction_gauge(
     std::vector<int> local_owners(static_cast<std::size_t>(nk), mpi_size);
     auto local_owners_memory = libbse::watch_memory("molecular_lri.local_owners", local_owners);
     for (int ik = 0; ik != nk; ++ik)
-        if (dataset.mf_band.find_wfc(0, 0, ik) != nullptr)
-            local_owners[static_cast<std::size_t>(ik)] = rank;
+    {
+        int present = 0;
+        for (int s = 0; s < components; ++s)
+        {
+            const auto *psi = dataset.mf_band.find_wfc(0, s, ik);
+            if (!psi) continue;
+            if (qp.ncore < 0 || qp.ncore + selected_bands > psi->nr || basis_size != psi->nc)
+            {
+                present = -1;
+                break;
+            }
+            ++present;
+        }
+        if (present) local_owners[ik] = present == components ? rank : -1;
+    }
     std::vector<int> owners(static_cast<std::size_t>(nk), mpi_size);
     auto owners_memory = libbse::watch_memory("molecular_lri.owners", owners);
     MPI_Allreduce(local_owners.data(), owners.data(), nk, MPI_INT, MPI_MIN,
                   dataset.comm_h.comm);
+    if (std::find(owners.begin(), owners.end(), -1) != owners.end())
+        throw std::runtime_error("incomplete fine-grid wavefunction for BSE phase alignment");
     if (std::find(owners.begin(), owners.end(), mpi_size) != owners.end())
         throw std::runtime_error(
             "a fine-grid wavefunction is absent on every MPI rank");
-    // Broadcast the k=0 wavefunction to all ranks, and align the phases of all other k-points
-    // to the k=0 wavefunction.  
-    // The phases are stored in the returned vector, which is indexed by (ik * selected_bands + ib).
-    std::vector<Complex> reference(
-        static_cast<std::size_t>(selected_bands) * basis_size, Complex{});
+    const std::size_t stride = static_cast<std::size_t>(selected_bands) * basis_size;
+    std::vector<Complex> reference(components * stride);
     auto reference_memory = libbse::watch_memory("molecular_lri.reference", reference);
-    if (rank == owners[0]){
-        const auto *wavefunctions = dataset.mf_band.find_wfc(0, 0, 0);
-        if (wavefunctions == nullptr
-            || qp.ncore + selected_bands > wavefunctions->nr
-            || basis_size != wavefunctions->nc)
-            throw std::runtime_error(
-                "reference wavefunction dimensions do not cover BSE bands");
-        // Copy the k=0 wavefunction for the selected bands into the reference array.
-        for (int ib = 0; ib != selected_bands; ++ib)
-            for (int iw = 0; iw != basis_size; ++iw)
-                reference[static_cast<std::size_t>(ib) * basis_size + iw]
-                    = (*wavefunctions)(qp.ncore + ib, iw);
-    }
-    // Broadcast the reference wavefunction to all ranks.
+    auto ref = [&](int s, int ib, int iw) -> Complex & {
+        return reference[s * stride + static_cast<std::size_t>(ib) * basis_size + iw];
+    };
+    if (rank == owners[0])
+        for (int s = 0; s < components; ++s)
+        {
+            const auto &psi = *dataset.mf_band.find_wfc(0, s, 0);
+            for (int ib = 0; ib < selected_bands; ++ib)
+                for (int iw = 0; iw < basis_size; ++iw)
+                    ref(s, ib, iw) = psi(qp.ncore + ib, iw);
+        }
     MPI_Bcast(reference.data(), static_cast<int>(reference.size()),
               MPI_C_DOUBLE_COMPLEX, owners[0], dataset.comm_h.comm);
 
     std::vector<Complex> owner_phases(phases.size(), Complex{});
     auto owner_phases_memory = libbse::watch_memory("molecular_lri.owner_phases", owner_phases);
-    for (int ik = 0; ik != nk; ++ik)
+    for (int ik = 0; ik < nk; ++ik)
     {
-        auto *wavefunctions = dataset.mf_band.find_wfc(0, 0, ik);
-        if (wavefunctions == nullptr) continue;
-        if (qp.ncore + selected_bands > wavefunctions->nr
-            || basis_size != wavefunctions->nc)
-            throw std::runtime_error(
-                "fine-grid wavefunction dimensions do not cover BSE bands");
-        for (int ib = 0; ib != selected_bands; ++ib)
+        if (rank != owners[ik]) continue;
+        if (ik == 0)
         {
-            Complex band_phase(1.0, 0.0);
-            if (ik != 0)
+            std::fill_n(owner_phases.begin(), selected_bands, Complex(1.0, 0.0));
+            continue;
+        }
+        for (int ib = 0; ib < selected_bands; ++ib)
+        {
+            // A spinor has one phase. Preserve the relative phase of its components.
+            Complex overlap{};
+            for (int s = 0; s < components; ++s)
             {
-                // Align the phase of the wavefunction for this band to the reference wavefunction.
-                // The formula is: band_phase = <psi|phi> / |<psi|phi>|, where |phi> is the reference wavefunction
-                Complex overlap{};
-                for (int iw = 0; iw != basis_size; ++iw)
-                    overlap += std::conj((*wavefunctions)(qp.ncore + ib, iw))
-                               * reference[static_cast<std::size_t>(ib)
-                                           * basis_size + iw];
-                const double magnitude = std::abs(overlap);
-                if (magnitude == 0.0)
-                    throw std::runtime_error(
-                        "cannot align a BSE wavefunction with the k=0 phase reference");
-                band_phase = overlap / magnitude;
-                for (int iw = 0; iw != basis_size; ++iw)
-                    (*wavefunctions)(qp.ncore + ib, iw) *= band_phase;
+                const auto &psi = *dataset.mf_band.find_wfc(0, s, ik);
+                for (int iw = 0; iw < basis_size; ++iw)
+                    overlap += std::conj(psi(qp.ncore + ib, iw)) * ref(s, ib, iw);
             }
-            if (rank == owners[static_cast<std::size_t>(ik)])
+            if (std::abs(overlap) > 0.)
                 owner_phases[static_cast<std::size_t>(ik) * selected_bands + ib]
-                    = band_phase;
+                    = overlap / std::abs(overlap);
         }
     }
     // Reduce the phases from the owner ranks to all ranks.
     MPI_Allreduce(owner_phases.data(), phases.data(),
                   static_cast<int>(phases.size()), MPI_C_DOUBLE_COMPLEX,
                   MPI_SUM, dataset.comm_h.comm);
+    if (std::find(phases.begin(), phases.end(), Complex{}) != phases.end())
+        throw std::runtime_error("cannot align a BSE wavefunction with the k=0 phase reference");
+    for (int ik = 1; ik < nk; ++ik)
+    {
+        if (local_owners[ik] != rank) continue;
+        for (int s = 0; s < components; ++s)
+        {
+            auto &psi = *dataset.mf_band.find_wfc(0, s, ik);
+            for (int ib = 0; ib < selected_bands; ++ib)
+                for (int iw = 0; iw < basis_size; ++iw)
+                    psi(qp.ncore + ib, iw) *= phases[static_cast<std::size_t>(ik) * selected_bands + ib];
+        }
+    }
     return phases;
 }
 
@@ -186,6 +200,13 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
 {
     int rank = 0;
     MPI_Comm_rank(dataset_.comm_h.comm, &rank);
+    // The Q4C export already includes spin in the AO index (one component).
+    // Spatial RI keeps two components for each band in LibRPA.
+    const int components = dataset_.mf_band.get_n_spinor();
+    if (components != 1 && components != 2)
+        throw std::invalid_argument("expected one or two wavefunction components");
+    if (components == 2 && (!options_.spinor_channel() || dataset_.mf_band.get_n_spins() != 1))
+        throw std::invalid_argument("two-component wavefunctions require the spinor channel");
     nk_ = dataset_.mf_band.get_n_kpoints();
     pair_dimension_ = options_.nocc * options_.nvirt;
     log_.open(fs::path(options_.output_dir)
@@ -296,7 +317,8 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
     }
     {
         ScopedTimer timer(global::profiler, "libri_Csk_ao_mo", "Transform RI coefficients AO to MO", dataset_.comm_h.comm);
-        lr_.cal_Csk_ao_mo("Cs_", log_);
+        if (!lr_.k_indices.empty()) lr_.cal_Csk_ao_mo("Cs_", log_);
+        if (dataset_.mf_band.get_n_spinor() == 2) fold_spin_into_ao();
     }
     MemoryTracker::instance().checkpoint();
     lr_.free_Cs();
@@ -336,28 +358,54 @@ void MolecularLri::build_wavefunctions()
     for (std::size_t i = 0; i != atom_sizes.size(); ++i)
         offsets[i + 1] = offsets[i] + atom_sizes[i];
 
-    const int basis_size = static_cast<int>(offsets.back());
-
+    const int bands = options_.nocc + options_.nvirt;
+    const int components = dataset_.mf_band.get_n_spinor();
     for (const int ik : lr_.k_indices)
     {
-        auto *wavefunctions = dataset_.mf_band.find_wfc(0, 0, ik);
-        if (wavefunctions == nullptr)
-            throw std::runtime_error("fine-grid wavefunction is missing at k-point "
-                                     + std::to_string(ik));
-        if (qp_.ncore + options_.nocc + options_.nvirt > wavefunctions->nr
-            || static_cast<int>(offsets.back()) != wavefunctions->nc)
-            throw std::runtime_error("fine-grid wavefunction dimensions do not cover BSE bands");
+        std::array<const librpa_int::ComplexMatrix *, 2> psi{};
+        for (int s = 0; s < components; ++s)
+        {
+            psi[s] = dataset_.mf_band.find_wfc(0, s, ik);
+            if (!psi[s] || qp_.ncore < 0 || qp_.ncore + bands > psi[s]->nr
+                || static_cast<int>(offsets.back()) != psi[s]->nc)
+                throw std::runtime_error("missing or incomplete fine-grid wavefunction at k-point "
+                                         + std::to_string(ik) + ", component " + std::to_string(s));
+        }
         for (std::size_t iat = 0; iat != atom_sizes.size(); ++iat)
         {
-            RI::Tensor<Complex> tensor(
-                {static_cast<std::size_t>(options_.nocc + options_.nvirt), atom_sizes[iat]});
-            for (int ib = 0; ib != options_.nocc + options_.nvirt; ++ib)
-                for (std::size_t iw = 0; iw != atom_sizes[iat]; ++iw)
-                    tensor(ib, iw) = (*wavefunctions)(
-                        qp_.ncore + ib, static_cast<int>(offsets[iat] + iw));
+            // Stack (component, band) so the spatial RI Fourier transform is shared.
+            RI::Tensor<Complex> tensor({static_cast<std::size_t>(components) * bands, atom_sizes[iat]});
+            for (int s = 0; s < components; ++s)
+                for (int ib = 0; ib < bands; ++ib)
+                    for (std::size_t iw = 0; iw < atom_sizes[iat]; ++iw)
+                        tensor(s * bands + ib, iw) = (*psi[s])(qp_.ncore + ib, offsets[iat] + iw);
             lr_.map_psi[ik][static_cast<int>(iat)] = std::move(tensor);
         }
     }
+}
+
+void MolecularLri::fold_spin_into_ao()
+{
+    // The half transform is contiguous in [aux, AO, spin, band]. Combine
+    // (AO, spin) on both operands so the second LibRI GEMM traces spin in
+    // each pair density *before* two densities are contracted with V or W.
+    // This keeps the large half transform in place and the original band count.
+    const std::size_t bands = options_.nocc + options_.nvirt;
+    for (auto &[ik, atoms] : lr_.Csk_ao_mo)
+        for (auto &[iat, half] : atoms)
+        {
+            const std::size_t nao = half.shape[1];
+            half = half.reshape({half.shape[0], 2 * nao, bands});
+            auto &psi = lr_.map_psi.at(ik).at(iat);
+            RI::Tensor<Complex> packed({bands, 2 * nao});
+            for (std::size_t ib = 0; ib < bands; ++ib)
+                for (std::size_t i = 0; i < nao; ++i)
+                {
+                    packed(ib, 2 * i) = psi(ib, i);
+                    packed(ib, 2 * i + 1) = psi(bands + ib, i);
+                }
+            psi = std::move(packed);
+        }
 }
 
 void transform_k_2dlocal(

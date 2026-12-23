@@ -20,12 +20,12 @@ LibBSE 使用 FHI-aims、ABACUS 或 LibRPA 的输出求解周期性 Bethe--Salpe
 - 启用了反对称本征值求解器的 ELPA 安装
 - 默认使用同级目录中的 LibRPA 源码和 `thirdparty/LibRI`
 
-LibRPA 使用 [HGAQ/LibRPA_LibBSE 分支](https://github.com/HGAQ/LibRPA_LibBSE/tree/aesm-outputchi-20261001)
-`aesm-outputchi-20261001`（提交 `7551e28df26175167eb2415e5dbbaf5bec7d1ce6`）。
-在包含 LibBSE 的工作目录中将其克隆为 `LibRPA`：
+旋量读取需要 [HGAQ/LibRPA_LibBSE 的 q4c-spinor-ao 分支](https://github.com/HGAQ/LibRPA_LibBSE/tree/q4c-spinor-ao)。
+在包含 LibBSE 的目录中执行以下命令可复现 CI 测试实数和复数 RI 输入时使用的开发版本。
 
 ```sh
-git clone --branch aesm-outputchi-20261001 https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
+git clone --branch q4c-spinor-ao https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
+git -C LibRPA checkout --detach 8713578894a7221bef55546217f581c79b2a511e
 ```
 
 该分支提供 LibBSE 所需的文件读取选项，不能直接替换为上游 LibRPA。
@@ -253,9 +253,21 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
   此时使用公共求解路径。
 - `spinor`：`A = gap + V - W`，`B = V - W`，用于二/四分量旋量态（如 FHI-aims
   Q4C）：每个态占据一个电子，没有单重/三重分离，交换项和跃迁偶极都不含自旋
-  因子 2。需要旋量 AO 导出数据（复 Hermitian `Cs_data`，`nbasis` = 2 x 标量 AO
-  数，`nocc`/`nvirt` 按旋量态计数）。不能与 `singlet`、`triplet`、`rpa` 混用，
-  可与 `ipa` 同列。振子强度求和规则按每个占据旋量态一个电子归一。
+  因子 2。`nocc` 和 `nvirt` 按旋量态计数。该通道只可与 `ipa` 同列。
+  振子强度求和规则按每个占据旋量态一个电子归一。
+
+`spinor` 使用一个自旋通道。LibBSE 比较 `band_out` 中**每个态的系数个数**与
+RI 基组的 AO 数。两种布局都允许截断能带。
+
+| 每个态的系数个数 | RI 基组 | 处理方式 |
+| --- | --- | --- |
+| $N_{\rm AO}$ | 旋量 AO，例如 FHI-aims Q4C 的复 Hermitian `Cs_data` | AO 指标已包含自旋。 |
+| $2N_{\rm AO}$ | 空间 AO，例如 ABACUS 的实数 `Cs_data` | LibRPA 读入两个分量。每个密度顶点先对同自旋分量求和，再与 V 和 W 收缩。 |
+
+例如，36 个态各有 100 个系数时，50 个空间 AO 对应两个分量，100 个旋量 AO
+对应一个系数块。内存接口中 LibRPA 的旋量维度分别设为 2 和 1。
+跨网格速度插值要求粗网格上的 KS 系数矩阵为完整方阵。截断能带时可使用同网格
+速度矩阵或直接提供细网格速度矩阵。复数 RI 输入仍不支持 `chi0_headwing`。
 
 ### `bse_continue`
 
@@ -325,8 +337,8 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
 ### `wavefunction_gauge`
 
 - **默认值：** `auto`。
-- `auto`：对 FHI-aims 解析为 `native`，对其他 LibRPA 数据集解析为
-  `first_k`。
+- `auto` 对 FHI-aims 或 `spinor` 通道选择 `native`，其他情况选择
+  `first_k`。显式选择 `first_k` 时，程序用完整旋量计算重叠，两个分量共用一个相位。
 - `native`：在数据生产程序原有且彼此一致的能带规范中使用 KS 和 RI 系数。
   这是 FHI-aims 的物理适当选择，也适用于简并点。
 - `first_k`：采用历史标量相位约定，把每条能带按照它与第一个 k 点同一能带

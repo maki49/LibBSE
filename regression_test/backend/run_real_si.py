@@ -1,6 +1,7 @@
 """Run real Si fixtures against frozen references; never regenerate references in CI."""
 from pathlib import Path
 import ast
+import struct
 import pprint
 import tomllib
 import argparse
@@ -79,18 +80,147 @@ def print_eigenstate_matches(title, eigenpair_metrics):
           f"max |Delta E| = {eigenpair_metrics['max_energy_error_eV']:.7e} eV", flush=True)
 
 
+def double_spin_basis(source, target):
+    """Embed the scalar Si fixture in two orthogonal, complex spin directions."""
+    target.mkdir()
+    for path in source.iterdir():
+        if path.name not in ('band_out', 'KS_eigenvector_0.txt', 'velocity_matrix'):
+            (target / path.name).symlink_to(path)
+
+    # Keep only the 18 scalar states through the end of the QP window.
+    # Both layouts have 36 spinor states, fewer than the 50 spatial AOs.
+    kept = 18
+
+    def duplicate_band(line, stream):
+        index, occ, ks, energy = line.split()
+        for s in (0, 1):
+            print(2 * int(index) - 1 + s, float(occ) / 2, ks, energy, file=stream)
+
+    with (source / 'band_out').open() as src, (target / 'band_out').open('w') as dest:
+        nk, ns, nb, nao = (int(next(src)) for _ in range(4))
+        print(nk, ns, 2 * kept, 2 * nao, next(src).strip(), sep='\n', file=dest)
+        for _ in range(nk):
+            dest.write(next(src))
+            for i in range(nb):
+                line = next(src)
+                if i < kept:
+                    duplicate_band(line, dest)
+    with (target.parent / 'spinor_qp').open('w') as dest:
+        for line in (source.parent / 'energy_qp').read_text().splitlines():
+            if line.strip() and line.split()[0].isdigit():
+                duplicate_band(line, dest)
+            else:
+                print(line, file=dest)
+
+    rotation = np.array([[1, 1j], [1j, 1]]) / np.sqrt(2.)
+    name = 'KS_eigenvector_0.txt'
+    with (source / name).open() as src, (target / name).open('w') as dest:
+        for _ in range(nk):
+            dest.write(next(src))
+            psi = np.loadtxt(src, max_rows=nao*nb).view(complex).reshape(nao, nb)
+            spinors = np.kron(psi[:, :kept], rotation)
+            np.savetxt(dest, spinors.reshape(-1).view(float).reshape(-1, 2))
+
+    # The velocity operator is the identity in spin. Preserve the v1 layout.
+    with (source / 'velocity_matrix').open('rb') as src, (target / 'velocity_matrix').open('wb') as dest:
+        marker, kind, *_ = struct.unpack('<7i', src.read(28))
+        dest.write(struct.pack('<7i', marker, kind, nk, ns, 2*kept, 2*nao, 3))
+        offsets = [struct.unpack('<iq', src.read(12)) for _ in range(nk)]
+        for k, _ in offsets:
+            dest.write(struct.pack('<iq', k, 28 + 12*nk + (k-1)*3*(2*kept)**2*16))
+        for _, offset in offsets:
+            src.seek(offset)
+            v = np.fromfile(src, dtype='<c16', count=3*nb*nb).reshape(3, nb, nb)
+            np.kron(v[:, :kept, :kept], np.eye(2)).tofile(dest)
+
+
+def spinor_ao_basis(source, target):
+    """Build the equivalent spinor-AO input, with genuinely complex v1 RI blocks."""
+    target.mkdir()
+    for path in source.iterdir():
+        if path.name not in ('basis_out', 'Cs_data_0.txt', 'KS_eigenvector_0.txt'):
+            (target / path.name).symlink_to(path)
+
+    # Both Si sites have the same 25 spatial AOs and 109 auxiliary functions.
+    (target / 'basis_out').write_text('1 100 218 aims\n1 50 109\n')
+    phase = np.exp(0.1j * np.arange(50))
+    pair_phase = phase.conj()[:, None] * phase
+    name = 'KS_eigenvector_0.txt'
+    with (source / name).open() as src, (target / name).open('w') as dest:
+        nk, _, nb, width = map(int, (source / 'band_out').read_text().split()[:4])
+        for _ in range(nk):
+            dest.write(next(src))
+            psi = np.loadtxt(src, max_rows=width*nb).view(complex).reshape(width, nb)
+            psi *= np.tile(phase.conj(), 2)[:, None]
+            np.savetxt(dest, psi.reshape(-1).view(float).reshape(-1, 2))
+
+    # C' = D^H (C x I_spin) D with the inverse AO phase in psi above.
+    record = struct.Struct('<5idq')
+    name = 'Cs_data_0.txt'
+    with (source / name).open('rb') as src, (target / name).open('wb') as dest:
+        nat, cells, count = struct.unpack('<3i', src.read(12))
+        dest.write(struct.pack('<3i2q', -10267454, nat, cells, count, count))
+        table = dest.tell()
+        dest.seek(table + record.size * count)
+        for i in range(count):
+            *key, ni, nj, naux = struct.unpack('<8i', src.read(32))
+            c = np.fromfile(src, dtype='<f8', count=ni*nj*naux).reshape(ni, nj, naux)
+            block = np.kron(c, np.eye(2)[:, :, None]) * pair_phase[:, :, None]
+            offset = dest.tell()
+            dest.seek(table + record.size*i)
+            dest.write(record.pack(*key, np.abs(block).max(), offset))
+            dest.seek(offset)
+            block.tofile(dest)
+
+
+def check_spinor(executable, work):
+    """At zero SOC, the complete spinor spectrum contains one singlet and three triplets."""
+    fixture = work / 'fixture'
+    double_spin_basis(fixture / 'electronic', fixture / 'spinor')
+    options = options_for(fixture, {'options': {
+        'screened_format': 'fhi_aims_w', 'bse_tda': 'both',
+        'bse_spin_types': 'singlet triplet', 'out_screening_matrices': 'false',
+        'bse_ri_batch_blocks': '3'}})
+    run_bse(executable, work / 'scalar', options, 1)
+    options.update(input_dir=str(fixture / 'spinor'), qp_data=str(fixture / 'spinor_qp'),
+                   nocc=4, nvirt=4, bse_spin_types='spinor', wavefunction_gauge='auto')
+    run_bse(executable, work / 'spinor', options, 2)
+    spinor_ao_basis(fixture / 'spinor', fixture / 'spinor_ao')
+    options['input_dir'] = str(fixture / 'spinor_ao')
+    run_bse(executable, work / 'spinor_ao', options, 1)
+    for kind in ('tda', 'full'):
+        def strengths(case, channel):
+            return np.loadtxt(work / case / 'libbse.d' / f'oscillator_strength_{channel}_{kind}.dat')
+
+        singlet = strengths('scalar', 'singlet')
+        triplet = strengths('scalar', 'triplet')
+        energies = np.sort(np.r_[singlet[:, 1], np.repeat(triplet[:, 1], 3)])
+        spectrum = np.loadtxt(work / 'scalar' / 'libbse.d' / f'spectrum_singlet_{kind}.dat')
+        for case in ('spinor', 'spinor_ao'):
+            spinor = strengths(case, 'spinor')
+            np.testing.assert_allclose(np.sort(spinor[:, 1]), energies, atol=1e-8, rtol=0)
+            # Degenerate eigenstates can mix. Compare integrated and broadened strengths.
+            np.testing.assert_allclose(spinor[:, 2:5].sum(0), singlet[:, 2:5].sum(0),
+                                       rtol=1e-9, atol=1e-9)
+            np.testing.assert_allclose(
+                np.loadtxt(work / case / 'libbse.d' / f'spectrum_spinor_{kind}.dat'),
+                spectrum, rtol=1e-9, atol=1e-8)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--executable', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--case', required=True)
     args = parser.parse_args()
-    definition = tomllib.loads((FIXTURE_ROOT / 'cases.toml').read_text())[args.case]
     work = (args.work / (args.case + '_' + str(time.time_ns()))).resolve()
     work.mkdir(parents=True)
     extract_verified('inputs.tar.xz', work / 'fixture')
-    extract_verified('references.tar.gz', work / 'references')
     restore_screening(work / 'fixture')
+    if args.case == 'spinor':
+        return check_spinor(args.executable.resolve(), work)
+    extract_verified('references.tar.gz', work / 'references')
+    definition = tomllib.loads((FIXTURE_ROOT / 'cases.toml').read_text())[args.case]
     symmetry_metrics = None
     if definition.get('w_all_symmetry', False):
         extract_verified('w_all_symmetry.tar.xz', work / 'fixture')

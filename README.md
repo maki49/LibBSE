@@ -20,26 +20,17 @@ velocity-gauge only. See the [input formats and data mapping in the LibBSE tutor
 - an ELPA installation with the skew-symmetric eigensolver enabled
 - a sibling LibRPA source checkout; LibRI defaults to `thirdparty/LibRI`
 
-**Dependency compatibility is still under development.** This repository has
-not yet pinned compatible LibRPA/LibRI releases or commits; please obtain
-matching source code from the maintainers before building. The current LibBSE
-interfaces depend on a particular development version of LibRPA and may change.
-
-The [HGAQ/LibRPA_LibBSE fork](https://github.com/HGAQ/LibRPA_LibBSE/tree/aesm-outputchi-20261001),
-branch `aesm-outputchi-20261001` (commit `7551e28df26175167eb2415e5dbbaf5bec7d1ce6`),
-records a tested development snapshot, not a stable dependency requirement or
-a guarantee of compatibility with future branch updates. After confirming the
-appropriate revision with the maintainers, clone it as `LibRPA` from the
-workspace containing LibBSE and check out that revision:
+The spinor reader uses the [q4c-spinor-ao branch](https://github.com/HGAQ/LibRPA_LibBSE/tree/q4c-spinor-ao) of
+HGAQ/LibRPA_LibBSE. For both real and complex RI input, the following commands
+reproduce the development snapshot selected by CI. Run them next to LibBSE.
 
 ```sh
-git clone --branch aesm-outputchi-20261001 https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
-# Replace MAINTAINER_CONFIRMED_COMMIT with the revision supplied by the maintainers.
-git -C LibRPA checkout MAINTAINER_CONFIRMED_COMMIT
+git clone --branch q4c-spinor-ao https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
+git -C LibRPA checkout --detach 8713578894a7221bef55546217f581c79b2a511e
 ```
 
-This fork supplies the reader options needed by LibBSE; the upstream LibRPA
-checkout is not interchangeable. Both projects use LibBSE's `thirdparty/LibRI`.
+Both projects use LibBSE's `thirdparty/LibRI`. The reader interfaces are
+under development and may change in later revisions.
 
 The dependency header paths are configured consistently through
 `CEREAL_INCLUDE_DIR`, `LIBRPA_INCLUDE_DIR`, `LIBRI_INCLUDE_DIR`, and
@@ -268,10 +259,25 @@ export LibBSE eigenvectors, and compute a conditional density.
 - `spinor`: `A = gap + V - W`, `B = V - W` for two- or four-component (e.g.
   FHI-aims Q4C) spinor states: one electron per state, no singlet/triplet
   separation, no spin factor in the exchange term or in the transition dipoles.
-  Needs the spinor-AO export (complex Hermitian `Cs_data`, `nbasis` =
-  2 x scalar AOs, `nocc`/`nvirt` counted in spinor states). Cannot be combined
-  with `singlet`, `triplet` or `rpa`; `ipa` is allowed. The oscillator-strength
-  sum rule uses one electron per occupied spinor state.
+  Count `nocc` and `nvirt` in spinor states. This channel can be combined
+  with `ipa` only. The oscillator-strength sum rule counts one electron per
+  occupied spinor state.
+
+For `spinor`, use one spin channel. LibBSE compares the number of coefficients
+**per state** in `band_out` with the AO count of the RI basis. Both layouts
+allow a truncated band window.
+
+| Coefficients per state | RI basis | Treatment |
+| --- | --- | --- |
+| $N_{\rm AO}$ | Spinor AOs, e.g. FHI-aims Q4C with complex Hermitian `Cs_data` | The AO index already includes spin. |
+| $2N_{\rm AO}$ | Spatial AOs, e.g. ABACUS with real `Cs_data` | LibRPA reads two components. Each density vertex sums matching spin components before the contractions with V and W. |
+
+For example, 36 states with 100 coefficients each give two components for
+50 spatial AOs or one block for 100 spinor AOs. In memory, set the LibRPA
+spinor dimension to 2 or 1 respectively. The existing coarse-to-fine velocity
+interpolation requires a complete square coarse KS matrix. For a truncated
+band set, use same-grid velocities or supply the fine-grid velocities directly.
+Complex RI input retains the `chi0_headwing` restriction.
 
 ### `bse_continue`
 
@@ -343,8 +349,9 @@ export LibBSE eigenvectors, and compute a conditional density.
 ### `wavefunction_gauge`
 
 - **Default:** `auto`.
-- `auto`: resolve to `native` for FHI-aims and `first_k` for other LibRPA
-  datasets.
+- `auto` selects `native` for FHI-aims or the `spinor` channel and `first_k`
+  otherwise. Explicit `first_k` uses the full spinor overlap and applies one
+  phase to both components.
 - `native`: use KS and RI coefficients in the producer's original mutually
   consistent band gauge. This is the physically appropriate FHI-aims choice,
   including at degeneracies.
